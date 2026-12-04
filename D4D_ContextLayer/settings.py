@@ -48,6 +48,14 @@ for _state in CONFIG.get("states", []):
     if VISIBLE_STATES and _state["name"].lower() not in VISIBLE_STATES:
         _state["hidden"] = True
 
+# VISIBLE_STATES (comma-separated names) limits which states are advertised;
+# the rest are imported but hidden, like `hidden = true`. Unset = config.toml decides.
+# Production sets it so states still being staged stay out of the state list.
+_visible = {n.strip().lower() for n in os.getenv("VISIBLE_STATES", "").split(",") if n.strip()}
+if _visible:
+    for _state in CONFIG.get("states", []):
+        _state["hidden"] = _state["name"].lower() not in _visible
+
 try:
     Config.model_validate(CONFIG)
 except ValidationError as exc:
