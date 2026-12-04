@@ -6,8 +6,8 @@ name: Deploy
 #   push to dev / plugin-updated  -> "development" -> :dev  -> smoke (dev), rollback on failure
 #   push to main / plugin-released -> "production"  -> :prod -> smoke (prod, read-only), rollback on failure
 #
-# Production: the environment needs a required reviewer, so every prod deploy
-# waits for approval. The plugin comes from vars.PLUGIN_REF of that
+# Production: the production-approval environment needs a required reviewer, so
+# every prod deploy waits for one approval. The plugin comes from vars.PLUGIN_REF of that
 # environment (production: the plugin's `production` branch), and the host's
 # .env must set VISIBLE_STATES, so unreleased states stay hidden. The database
 # is dumped before migrations and imports run. A rollback restores the image,
@@ -70,9 +70,20 @@ jobs:
             { echo environment=development; echo tag=dev; echo "ref=$REF"; } >> "$GITHUB_OUTPUT"
           fi
 
+  # One approval per run: the production-approval environment has the required
+  # reviewer; the production environment (secrets, vars) has none, so build,
+  # deploy and rollback do not each prompt.
+  approve:
+    name: Approve
+    needs: target
+    runs-on: ubuntu-latest
+    environment: ${{ needs.target.outputs.environment }}-approval
+    steps:
+      - run: echo "Deploying to ${{ needs.target.outputs.environment }}"
+
   build-and-push:
     name: Build & push image
-    needs: target
+    needs: [target, approve]
     runs-on: ubuntu-latest
     # Plugin ref is an environment variable (development: main, production: production).
     environment: ${{ needs.target.outputs.environment }}
@@ -139,7 +150,6 @@ jobs:
     needs: [target, build-and-push]
     if: vars.COMPOSE_SERVICE != ''
     runs-on: ubuntu-latest
-    # Production: required reviewer on this environment gates the deploy.
     environment: ${{ needs.target.outputs.environment }}
     steps:
       - name: Pull, migrate & restart on host
