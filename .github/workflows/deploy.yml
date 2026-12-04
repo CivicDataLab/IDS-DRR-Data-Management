@@ -1,15 +1,22 @@
 name: Deploy
 
 # Build the image (with the plugin baked in), push it to GHCR, deploy to the
-# target EC2 host over SSH, and (on dev) gate on the QA smoke suite.
+# target EC2 host over SSH, and gate on the QA smoke suite.
 #
-#   push to dev / plugin-updated -> environment "development" -> tag :dev  -> smoke gate, rollback on failure
-#   push to main                 -> environment "production"  -> tag :prod + :latest
+#   push to dev / plugin-updated  -> "development" -> :dev  -> smoke (dev), rollback on failure
+#   push to main / plugin-released -> "production"  -> :prod -> smoke (prod, read-only), rollback on failure
 #
-# Dev data imports: on plugin-updated, .github/scripts/plan_imports.py diffs the
-# plugin push (before..after) and runs only the imports it needs (per state,
-# full delete_imports + re-import only when something was removed). A manual
-# run can force a full re-import. A rollback restores the image, not the data.
+# Production: the environment needs a required reviewer, so every prod deploy
+# waits for approval. The plugin comes from vars.PLUGIN_REF of that
+# environment (production: the plugin's `production` branch), and the host's
+# .env must set VISIBLE_STATES, so unreleased states stay hidden. The database
+# is dumped before migrations and imports run. A rollback restores the image,
+# not the data; the dump path is printed in the deploy log.
+#
+# Data imports: on plugin-updated / plugin-released, .github/scripts/plan_imports.py
+# diffs the plugin push (before..after) and runs only the imports it needs (per
+# state, full delete_imports + re-import only when something was removed). A
+# manual run can force a full re-import.
 #
 # Forks: set repo variable COMPOSE_SERVICE to enable the deploy job, and
 # QA_REPO (repo name, same owner) to enable the smoke gate. PLUGIN_REPO defaults to
@@ -18,13 +25,20 @@ name: Deploy
 on:
   push:
     branches: [dev, main]
-  # Sent by the plugin repo on push to main; runs on the default branch (dev).
+  # Sent by the plugin repo: plugin-updated on push to main (dev),
+  # plugin-released on push to production (prod). Both run on the default
+  # branch (dev), so the target is derived from the event type below.
   repository_dispatch:
-    types: [plugin-updated]
+    types: [plugin-updated, plugin-released]
   workflow_dispatch:
     inputs:
+      target:
+        description: Environment to deploy (main branch image for production)
+        type: choice
+        options: [development, production]
+        default: development
       full_reimport:
-        description: Delete and re-import all plugin data (dev only)
+        description: Delete and re-import all plugin data
         type: boolean
         default: false
 
@@ -33,21 +47,43 @@ permissions:
   packages: write
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: deploy-${{ github.event.action == 'plugin-released' && 'prod' || github.ref }}
   cancel-in-progress: false
 
-env:
-  ENV_TAG: ${{ github.ref == 'refs/heads/main' && 'prod' || 'dev' }}
-
 jobs:
+  target:
+    name: Pick target
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.pick.outputs.environment }}
+      tag: ${{ steps.pick.outputs.tag }}
+      ref: ${{ steps.pick.outputs.ref }}
+    steps:
+      - id: pick
+        env:
+          REF: ${{ github.ref }}
+          PROD: ${{ github.ref == 'refs/heads/main' || github.event.action == 'plugin-released' || inputs.target == 'production' }}
+        run: |
+          if [ "$PROD" = true ]; then
+            { echo environment=production; echo tag=prod; echo ref=main; } >> "$GITHUB_OUTPUT"
+          else
+            { echo environment=development; echo tag=dev; echo "ref=$REF"; } >> "$GITHUB_OUTPUT"
+          fi
+
   build-and-push:
     name: Build & push image
+    needs: target
     runs-on: ubuntu-latest
+    # Plugin ref is an environment variable (development: main, production: production).
+    environment: ${{ needs.target.outputs.environment }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
       imports: ${{ steps.imports.outputs.commands }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # A plugin-released / dev-input run starts on dev; build main for prod.
+          ref: ${{ needs.target.outputs.ref }}
 
       - uses: actions/checkout@v7.0.1
         with:
@@ -56,7 +92,6 @@ jobs:
           path: ids-drr-india-plugin
 
       - id: imports
-        if: github.ref != 'refs/heads/main'
         env:
           BEFORE: ${{ github.event.client_payload.before }}
           AFTER: ${{ github.event.client_payload.after }}
@@ -93,18 +128,19 @@ jobs:
           file: Dockerfile
           build-args: PLUGIN_PACKAGE=ids-drr-india-plugin
           tags: |
-            ${{ steps.meta.outputs.image }}:${{ env.ENV_TAG }}
+            ${{ steps.meta.outputs.image }}:${{ needs.target.outputs.tag }}
             ${{ steps.meta.outputs.image }}:${{ github.sha }}
-            ${{ github.ref == 'refs/heads/main' && format('{0}:latest', steps.meta.outputs.image) || '' }}
+            ${{ needs.target.outputs.tag == 'prod' && format('{0}:latest', steps.meta.outputs.image) || '' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
   deploy:
     name: Deploy to EC2
-    needs: build-and-push
+    needs: [target, build-and-push]
     if: vars.COMPOSE_SERVICE != ''
     runs-on: ubuntu-latest
-    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+    # Production: required reviewer on this environment gates the deploy.
+    environment: ${{ needs.target.outputs.environment }}
     steps:
       - name: Pull, migrate & restart on host
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
@@ -116,8 +152,16 @@ jobs:
           command_timeout: 60m
           script: |
             set -euo pipefail
-            echo "$TOKEN" | sudo docker login ghcr.io -u "$REG_USER" --password-stdin
             cd "$DEPLOY_PATH"
+            if [ "$ENV_TAG" = prod ]; then
+              # Fail closed: without VISIBLE_STATES every state in config.toml goes live.
+              sudo grep -q '^VISIBLE_STATES=.\+' .env || { echo "VISIBLE_STATES missing in .env"; exit 1; }
+              mkdir -p ~/db-backups
+              sudo docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > ~/db-backups/pre-deploy-$(date +%Y%m%d-%H%M%S).dump
+              ls -1t ~/db-backups/pre-deploy-*.dump | tail -n +8 | xargs -r rm --
+              echo "DB dump: $(ls -1t ~/db-backups/pre-deploy-*.dump | head -1)"
+            fi
+            echo "$TOKEN" | sudo docker login ghcr.io -u "$REG_USER" --password-stdin
             # Keep the running image so the rollback job can restore it.
             running=$(sudo docker compose images -q "$SERVICE" | head -1)
             [ -n "$running" ] && sudo docker tag "$running" "$IMAGE:rollback"
@@ -130,6 +174,12 @@ jobs:
               for cmd in "${imports[@]}"; do eval "run $cmd"; done
             fi
             sudo IMAGE_TAG="$ENV_TAG" docker compose up -d --no-build "$SERVICE"
+            # Fail the deploy (and trigger rollback) if the API does not come back.
+            for i in $(seq 1 30); do
+              curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"query":"{ getStates { slug } }"}' http://127.0.0.1:8000/graphql >/dev/null && ok=1 && break
+              sleep 5
+            done
+            [ "${ok:-}" = 1 ] || { echo "backend unhealthy after deploy"; exit 1; }
             sudo docker image prune -f
             sudo docker logout ghcr.io
         env:
@@ -138,16 +188,18 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           SERVICE: ${{ vars.COMPOSE_SERVICE }}
           IMAGE: ${{ needs.build-and-push.outputs.image }}
+          ENV_TAG: ${{ needs.target.outputs.tag }}
           IMPORTS: ${{ needs.build-and-push.outputs.imports }}
 
-  dev-smoke:
-    name: Smoke (dev)
-    needs: deploy
-    if: github.ref == 'refs/heads/dev' && vars.QA_REPO != ''
+  smoke:
+    name: Smoke
+    needs: [target, deploy]
+    if: vars.QA_REPO != ''
     runs-on: ubuntu-latest
     steps:
       # Triggers the QA repo's dispatch.yml and blocks until it finishes; this
-      # job (and its check) is green only if smoke passes.
+      # job (and its check) is green only if smoke passes. Smoke is read-only,
+      # so it is safe against prod.
       - uses: convictional/trigger-workflow-and-wait@f69fa9eedd3c62a599220f4d5745230e237904be # v1.6.5
         with:
           owner: ${{ github.repository_owner }}
@@ -156,28 +208,29 @@ jobs:
           workflow_file_name: dispatch.yml
           ref: main
           wait_interval_seconds: 30
-          client_payload: '{"scope":"smoke","target_env":"dev"}'
+          client_payload: '{"scope":"smoke","target_env":"${{ needs.target.outputs.tag == ''prod'' && ''prod'' || ''dev'' }}"}'
 
-  rollback-dev:
-    name: Roll back dev
-    needs: [build-and-push, dev-smoke]
-    if: failure() && needs.dev-smoke.result == 'failure'
+  rollback:
+    name: Roll back
+    needs: [target, build-and-push, smoke]
+    if: failure() && needs.smoke.result == 'failure'
     runs-on: ubuntu-latest
-    environment: development
+    environment: ${{ needs.target.outputs.environment }}
     steps:
-      # Restores the previous image only; migrations already applied stay.
+      # Restores the previous image only; migrations and imports already applied stay.
       - uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: DEPLOY_PATH,SERVICE,IMAGE
+          envs: DEPLOY_PATH,SERVICE,IMAGE,ENV_TAG
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
-            sudo docker tag "$IMAGE:rollback" "$IMAGE:dev"
-            sudo IMAGE_TAG=dev docker compose up -d --no-build "$SERVICE"
+            sudo docker tag "$IMAGE:rollback" "$IMAGE:$ENV_TAG"
+            sudo IMAGE_TAG="$ENV_TAG" docker compose up -d --no-build "$SERVICE"
         env:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           SERVICE: ${{ vars.COMPOSE_SERVICE }}
           IMAGE: ${{ needs.build-and-push.outputs.image }}
+          ENV_TAG: ${{ needs.target.outputs.tag }}
