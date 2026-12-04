@@ -100,6 +100,8 @@ code_template = "{object_id}"
 # hidden       Optional, default false. When true, the state is imported
 #              normally (so you can stage its data) but hidden from the
 #              GraphQL state list, so the frontend doesn't advertise it.
+#              A deployment can also set the VISIBLE_STATES env var
+#              (comma-separated names) to hide every state not listed.
 [[states]]
 name = "Example State"
 indicators = "indicators/example_indicators.csv"
