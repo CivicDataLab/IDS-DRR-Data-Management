@@ -185,12 +185,17 @@ jobs:
               for cmd in "${imports[@]}"; do eval "run $cmd"; done
             fi
             sudo IMAGE_TAG="$ENV_TAG" docker compose up -d --no-build "$SERVICE"
-            # Fail the deploy (and trigger rollback) if the API does not come back.
+            # Fail the deploy, restoring the previous image first, if the API does not come back.
             for i in $(seq 1 30); do
               curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"query":"{ getStates { slug } }"}' http://127.0.0.1:8000/graphql >/dev/null && ok=1 && break
               sleep 5
             done
-            [ "${ok:-}" = 1 ] || { echo "backend unhealthy after deploy"; exit 1; }
+            if [ "${ok:-}" != 1 ]; then
+              echo "backend unhealthy after deploy: restoring the previous image"
+              sudo docker tag "$IMAGE:rollback" "$IMAGE:$ENV_TAG"
+              sudo IMAGE_TAG="$ENV_TAG" docker compose up -d --no-build "$SERVICE"
+              exit 1
+            fi
             sudo docker image prune -f
             sudo docker logout ghcr.io
         env:
