@@ -47,7 +47,8 @@ permissions:
   packages: write
 
 concurrency:
-  group: deploy-${{ github.event.action == 'plugin-released' && 'prod' || github.ref }}
+  # One deploy at a time per environment (a main push and a plugin-released must not overlap).
+  group: deploy-${{ (github.ref == 'refs/heads/main' || github.event.action == 'plugin-released' || inputs.target == 'production') && 'prod' || 'dev' }}
   cancel-in-progress: false
 
 jobs:
