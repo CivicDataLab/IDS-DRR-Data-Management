@@ -8,7 +8,7 @@ name: Deploy
 #
 # Production: the production-approval environment needs a required reviewer, so
 # every prod deploy waits for one approval. The plugin comes from vars.PLUGIN_REF of that
-# environment (production: the plugin's `production` branch), and the host's
+# environment (development: the plugin's `dev` branch; production: `main`, the default), and the host's
 # .env must set VISIBLE_STATES, so unreleased states stay hidden. The database
 # is dumped before migrations and imports run. A rollback restores the image,
 # not the data; the dump path is printed in the deploy log.
@@ -25,8 +25,8 @@ name: Deploy
 on:
   push:
     branches: [dev, main]
-  # Sent by the plugin repo: plugin-updated on push to main (dev),
-  # plugin-released on push to production (prod). Both run on the default
+  # Sent by the plugin repo: plugin-updated on push to dev,
+  # plugin-released on push to main (prod). Both run on the default
   # branch (dev), so the target is derived from the event type below.
   repository_dispatch:
     types: [plugin-updated, plugin-released]
@@ -86,7 +86,7 @@ jobs:
     name: Build & push image
     needs: [target, approve]
     runs-on: ubuntu-latest
-    # Plugin ref is an environment variable (development: main, production: production).
+    # Plugin ref is an environment variable (development: dev; production unset = main).
     environment: ${{ needs.target.outputs.environment }}
     outputs:
       image: ${{ steps.meta.outputs.image }}
