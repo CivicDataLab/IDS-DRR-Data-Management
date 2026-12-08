@@ -547,7 +547,7 @@ def get_indicators(
         indicators = indicators.filter(module=indc_filter.module)
     if state_code:
         indicators = indicators.filter(geography__code=state_code)
-    if indc_filter:
+    if indc_filter and indc_filter.slug:
         indicators = indicators.filter(
             Q(slug=indc_filter.slug) | Q(parent__slug=indc_filter.slug)
         )

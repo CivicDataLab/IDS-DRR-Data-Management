@@ -93,20 +93,22 @@ def import_indicators(specs, config_dir):
 
                 # Upsert the indicator definition. Identity is (slug, geography, module),
                 # so flood and heat indicators stay independent even on a slug clash.
+                # pandas turns blank cells into NaN; str(NaN) is the literal "nan".
+                # name is NOT NULL, so a blank title falls back to the slug.
                 Indicators.objects.update_or_create(
                     slug=slug,
                     geography=state_geography,
                     module=module,
                     defaults={
-                        "name": str(row.indicatorTitle).strip(),
-                        "long_description": str(row.indicatorDescription).strip() or None,
-                        "category": str(row.indicatorCategory).strip() or None,
+                        "name": clean_value(row.indicatorTitle) or slug,
+                        "long_description": clean_value(row.indicatorDescription),
+                        "category": clean_value(row.indicatorCategory),
                         "unit": unit,
-                        "data_source": str(row.datasource).strip() or None,
+                        "data_source": clean_value(row.datasource),
                         "parent": parent,
-                        "is_visible": str(row.visible_on_platform) == "y",
-                        "is_raster_available": str(
-                            getattr(row, "isRasterAvailable", "n")
+                        "is_visible": clean_value(row.visible_on_platform) == "y",
+                        "is_raster_available": (
+                            clean_value(getattr(row, "isRasterAvailable", None)) or ""
                         ).lower() == "y",
                         "raster_polarity": raster_polarity_from_csv(
                             getattr(row, "rasterPolarity", None)

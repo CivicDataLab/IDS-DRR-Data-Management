@@ -53,6 +53,24 @@ def _render_code(template, properties, prefix_parts=None):
     return code
 
 
+def _display_name(value: str, *, state: bool = False) -> str:
+    """Return the name to store and serve.
+
+    A configured state name wins, so ``UTTAR PRADESH`` stays ``Uttar Pradesh``.
+    Otherwise an all-caps source name is title-cased. ``str.capitalize()``
+    cannot be used here: it lowercases every character after the first.
+    Mixed-case names are kept as written.
+    """
+    text = str(value).strip()
+    if state:
+        for spec in settings.CONFIG.get("states", []):
+            if spec["name"].lower() == text.lower():
+                return spec["name"]
+    if text.isupper():
+        return text.title()
+    return text
+
+
 def _resolve_parent(parent_spec, properties):
     parent_type = parent_spec["type"]
 
@@ -63,6 +81,7 @@ def _resolve_parent(parent_spec, properties):
             return Geography.objects.get(name__iexact=name, type=parent_type)
         except Geography.DoesNotExist:
             pass
+        display_name = _display_name(name, state=parent_type == "STATE")
 
         if "create_code" in parent_spec:
             code = parent_spec["create_code"]
@@ -78,7 +97,7 @@ def _resolve_parent(parent_spec, properties):
                 f"`create_code` nor `create_code_template` is set to create it."
             )
 
-        parent = Geography(name=name.capitalize(), code=code, type=parent_type)
+        parent = Geography(name=display_name, code=code, type=parent_type)
         parent.save()
         return parent
 
@@ -130,7 +149,7 @@ def import_geographies(specs, config_dir):
                 code=code,
                 parentId=parent,
                 defaults={
-                    "name": properties[name_field].capitalize(),
+                    "name": _display_name(properties[name_field]),
                     "type": geo_type,
                     "geom": geom,
                     "simple_geom": simple_geom,

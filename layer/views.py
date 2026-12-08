@@ -1,4 +1,5 @@
 import json
+import math
 
 from django.conf import settings
 from django.db.models import Q
@@ -137,13 +138,24 @@ def raster_tile(request, z: int, x: int, y: int):
     return HttpResponse(body, content_type=content_type)
 
 
+_COORDINATE_RANGES = {
+    "lat": (-90.0, 90.0),
+    "lng": (-180.0, 180.0),
+}
+
+
 def _parse_coordinate(value: str | None, name: str) -> float | dict:
     if value is None or value == "":
         return {"error": f"Missing query param: {name}"}
     try:
-        return float(value)
+        number = float(value)
     except ValueError:
         return {"error": f"Invalid {name}: {value!r}"}
+    low, high = _COORDINATE_RANGES[name]
+    # float("nan") and float("inf") succeed, then JsonResponse emits bare NaN.
+    if not math.isfinite(number) or not low <= number <= high:
+        return {"error": f"Invalid {name}: {value!r}"}
+    return number
 
 
 @require_GET
