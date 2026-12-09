@@ -27,7 +27,7 @@ on:
     branches: [staging, main]
   # Sent by the plugin repo: plugin-updated on push to staging,
   # plugin-released on push to main (prod). Both run on the default
-  # branch (dev), so the target is derived from the event type below.
+  # branch (staging), so the target is derived from the event type below.
   repository_dispatch:
     types: [plugin-updated, plugin-released]
   workflow_dispatch:
