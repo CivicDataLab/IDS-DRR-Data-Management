@@ -159,11 +159,16 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: TOKEN,REG_USER,DEPLOY_PATH,SERVICE,IMAGE,ENV_TAG,IMPORTS
+          envs: TOKEN,REG_USER,DEPLOY_PATH,SERVICE,IMAGE,ENV_TAG,IMPORTS,ALLOW_FULL_IMPORT
           command_timeout: 60m
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
+            if [ "$ENV_TAG" = prod ] && [[ "$IMPORTS" == *delete_imports* ]] && [ "${ALLOW_FULL_IMPORT:-}" != true ]; then
+              # delete_imports wipes every Data/Indicators/Geography row; never let a pipeline do that on prod by surprise.
+              echo "refusing a full delete+reimport on prod. Set the production variable ALLOW_FULL_IMPORT=true for this one run (a fresh pg_dump is taken first), then unset it."
+              exit 1
+            fi
             if [ "$ENV_TAG" = prod ]; then
               # Fail closed: without VISIBLE_STATES every state in config.toml goes live.
               sudo grep -q '^VISIBLE_STATES=.\+' .env || { echo "VISIBLE_STATES missing in .env"; exit 1; }
@@ -206,6 +211,7 @@ jobs:
           IMAGE: ${{ needs.build-and-push.outputs.image }}
           ENV_TAG: ${{ needs.target.outputs.tag }}
           IMPORTS: ${{ needs.build-and-push.outputs.imports }}
+          ALLOW_FULL_IMPORT: ${{ vars.ALLOW_FULL_IMPORT }}
 
   smoke:
     name: Smoke
