@@ -50,6 +50,17 @@ def _display_value(value, unit: str = "") -> str:
     return f"{value} {unit}".strip() if unit else str(value)
 
 
+# Flood is the historical default. A query that omits module must not mix
+# flood and heat rows that share a slug.
+DEFAULT_MODULE = "flood"
+
+
+def _requested_module(indc_filter) -> str:
+    """Return the hazard module to query, falling back to flood."""
+    module = getattr(indc_filter, "module", None) if indc_filter else None
+    return module or DEFAULT_MODULE
+
+
 @cache_query('table_data')
 def get_district_data(
     indc_filter: types.IndicatorFilter,
@@ -79,9 +90,8 @@ def get_district_data(
             Q(indicator__slug=indc_filter.slug)
             | Q(indicator__parent__slug=indc_filter.slug),
             indicator__is_visible=True,
+            module=_requested_module(indc_filter),
         )
-    if indc_filter and indc_filter.module:
-        dataset_obj = dataset_obj.filter(module=indc_filter.module)
     if data_filter:
         dataset_obj = dataset_obj.filter(data_period=data_filter.data_period)
 
@@ -151,9 +161,10 @@ def get_table_data(
 
     """
     data_list = []
-    data_obj = Data.objects.filter(indicator__is_visible=True)
-    if indc_filter and indc_filter.module:
-        data_obj = data_obj.filter(module=indc_filter.module)
+    data_obj = Data.objects.filter(
+        indicator__is_visible=True,
+        module=_requested_module(indc_filter),
+    )
 
     # Filter by time period
     if data_filter:
@@ -262,7 +273,8 @@ def get_time_trends(
         time_list.reverse()
     else:
         list_queryset = (
-            Data.objects.values_list("data_period", flat=True)
+            Data.objects.filter(module=_requested_module(indc_filter))
+            .values_list("data_period", flat=True)
             .annotate(custom_ordering=F("data_period"))
             .distinct()
             .order_by("custom_ordering")
@@ -276,9 +288,8 @@ def get_time_trends(
         | Q(geography__code__in=geo_filter.code),
         indicator__slug=indc_filter.slug,
         data_period__in=time_list,
+        module=_requested_module(indc_filter),
     ).select_related("geography")
-    if indc_filter and indc_filter.module:
-        data_queryset = data_queryset.filter(module=indc_filter.module)
     data_by_period = defaultdict(list)
     for data in data_queryset:
         data_by_period[data.data_period].append(data)
@@ -337,9 +348,8 @@ def get_revenue_data(
         | Q(indicator__slug=indc_filter.slug),
         indicator__is_visible=True,
         data_period=data_filter.data_period,
+        module=_requested_module(indc_filter),
     )
-    if indc_filter and indc_filter.module:
-        rc_data_queryset = rc_data_queryset.filter(module=indc_filter.module)
 
     geographies = list(geo_queryset)
     data_by_geography_code = _group_data_by_geography_code(
@@ -420,9 +430,8 @@ def get_revenue_map_data(
         indicator__slug=indc_filter.slug,
         data_period=data_filter.data_period,
         geography__parentId__parentId__code__in=geo_filter.code,
+        module=_requested_module(indc_filter),
     ).select_related("geography")
-    if indc_filter and indc_filter.module:
-        rc_data = rc_data.filter(module=indc_filter.module)
 
     # Create a dictionary to store indicator data by geography code
     rc_data_map = {data.geography.code: data for data in rc_data}
@@ -487,9 +496,8 @@ def get_district_map_data(
         data_period=data_filter.data_period,
         geography__type="DISTRICT",
         geography__parentId__code__in=geo_filter.code,
+        module=_requested_module(indc_filter),
     ).select_related("geography")
-    if indc_filter and indc_filter.module:
-        district_data = district_data.filter(module=indc_filter.module)
 
     # Create a dictionary to store indicator data by geography code
     district_data_map = {data.geography.code: data for data in district_data}
