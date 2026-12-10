@@ -38,10 +38,15 @@ CONFIG = tomllib.loads(CONFIG_PATH.read_text()) if CONFIG_PATH.is_file() else {}
 STATE_RESOURCE_IDS = {
     k.lower(): v for k, v in json.loads(os.getenv("STATE_RESOURCE_IDS") or "{}").items()
 }
+# Which configured states this deployment shows, e.g. "Assam,Himachal Pradesh".
+# Unset or empty: config.toml's per-state `hidden` flags decide, as before.
+VISIBLE_STATES = {s.strip().lower() for s in os.getenv("VISIBLE_STATES", "").split(",") if s.strip()}
 for _state in CONFIG.get("states", []):
     _state["resource_id"] = STATE_RESOURCE_IDS.get(
         _state["name"].lower(), _state.get("resource_id", "")
     )
+    if VISIBLE_STATES and _state["name"].lower() not in VISIBLE_STATES:
+        _state["hidden"] = True
 
 try:
     Config.model_validate(CONFIG)
